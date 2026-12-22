@@ -1,5 +1,6 @@
 
 import json
+import platform
 from pathlib import Path
 
 from core.networking import MessagingNetwork
@@ -10,7 +11,7 @@ from encryption.key_manager import KeyManager
 
 # Application configuration
 PORT = 5000
-DEVICE_NAME = "Windows"
+DEVICE_NAME = platform.node() or platform.system()
 
 KEY_DIR = Path("keys")
 AES_KEY_FILE = KEY_DIR / "aes_key.bin"
@@ -19,9 +20,8 @@ PEER_PUBLIC_KEY_FILE = KEY_DIR / "peer_public_key.pem"
 
 def load_aes():
     if not AES_KEY_FILE.exists():
-        raise FileNotFoundError(
-            "Shared AES key not found: keys/aes_key.bin"
-        )
+        AES_KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        AES_KEY_FILE.write_bytes(SymmetricEncryption.generate_key())
 
     return SymmetricEncryption(AES_KEY_FILE.read_bytes())
 
@@ -95,7 +95,7 @@ def send_message(network):
             print("Expected file: keys/peer_public_key.pem")
             return
 
-        
+
         # Load the recipient's public key, not our own.
         from cryptography.hazmat.primitives import serialization
 

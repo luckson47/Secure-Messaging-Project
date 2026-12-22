@@ -1,15 +1,13 @@
 
 import sys
-import os
-import json
 import queue
 import threading
 import tkinter as tk
+import platform
 
 from pathlib import Path
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 
 # --------------------------------------------------
 # PROJECT CONFIGURATION
@@ -21,16 +19,12 @@ sys.path.insert(0, str(BASE_DIR))
 from core.networking import MessagingNetwork
 from encryption.symmetric import SymmetricEncryption
 from encryption.asymmetric import AsymmetricEncryption
+from encryption.key_manager import KeyManager
 
 PORT = 5000
 
-DEVICE_NAME = "Windows" if os.name == "nt" else "Ubuntu"
-
-DEFAULT_DESTINATION = (
-    "192.168.56.101"
-    if DEVICE_NAME == "Windows"
-    else "192.168.56.1"
-)
+DEVICE_NAME = platform.node() or platform.system()
+DEFAULT_DESTINATION = "127.0.0.1"
 
 KEY_DIR = BASE_DIR / "keys"
 AES_KEY_FILE = KEY_DIR / "aes_key.bin"
@@ -69,7 +63,7 @@ class SecureMessagingGUI:
         self.messages = []
         self.network = None
 
-        self.decrypt_mode = tk.StringVar(value="manual")
+        self.decrypt_mode = tk.StringVar(value="automatic")
         self.encryption_mode = tk.StringVar(
             value="AES-256-GCM"
         )
@@ -89,17 +83,9 @@ class SecureMessagingGUI:
             "public": PEER_PUBLIC_KEY_FILE
         }
 
-        # Manually entered keys remain in memory only.
-        self.manual_keys = {
-            "aes": None,
-            "private": None,
-            "public": None
-        }
-
-        self.key_status = {}
+        self.ensure_keys()
 
         self.create_interface()
-        self.refresh_key_status()
         self.start_network()
 
         self.root.after(150, self.process_events)
@@ -323,35 +309,6 @@ class SecureMessagingGUI:
             self.show_selected_message
         )
 
-        # MESSAGE INSPECTION
-
-        inspection = tk.LabelFrame(
-            self.body,
-            text=" MESSAGE INSPECTION ",
-            fg="white",
-            bg="#1f2937",
-            padx=10,
-            pady=10
-        )
-        inspection.pack(
-            fill="both",
-            expand=True,
-            pady=(0, 10)
-        )
-
-        self.payload_view = tk.Text(
-            inspection,
-            height=6,
-            bg="#030712",
-            fg="#93c5fd",
-            insertbackground="white",
-            wrap="word"
-        )
-        self.payload_view.pack(
-            fill="both",
-            expand=True
-        )
-
         # SEND MESSAGE
 
         sending = tk.LabelFrame(
@@ -419,57 +376,6 @@ class SecureMessagingGUI:
         )
 
         sending.columnconfigure(2, weight=1)
-
-        # KEY MANAGEMENT
-
-        keys_frame = tk.LabelFrame(
-            self.body,
-            text=" KEY MANAGEMENT ",
-            fg="white",
-            bg="#1f2937",
-            padx=10,
-            pady=10
-        )
-        keys_frame.pack(fill="x", pady=(0, 10))
-
-        tk.Label(
-            keys_frame,
-            text=(
-                "Select key files or enter keys manually. "
-                "Key contents are not displayed."
-            ),
-            fg="#93c5fd",
-            bg="#1f2937",
-            wraplength=750,
-            justify="left"
-        ).grid(
-            row=0,
-            column=0,
-            columnspan=4,
-            sticky="w",
-            pady=(0, 8)
-        )
-
-        self.add_key_row(
-            keys_frame,
-            "AES-256 secret key:",
-            "aes",
-            1
-        )
-
-        self.add_key_row(
-            keys_frame,
-            "Your RSA private key:",
-            "private",
-            2
-        )
-
-        self.add_key_row(
-            keys_frame,
-            "Recipient RSA public key:",
-            "public",
-            3
-        )
 
         # DECRYPTION CONTROLS
 
@@ -559,296 +465,48 @@ class SecureMessagingGUI:
             insertbackground="white",
             wrap="word"
         )
-        self.decrypted_output.grid(
-            row=3,
-            column=0,
-            columnspan=3,
-            sticky="ew"
-        )
+        tk.Label(
+            decryption,
+            text="Decrypted message:",
+            fg="#86efac",
+            bg="#1f2937"
+        ).grid(row=3, column=0, sticky="w", pady=(8, 3))
+        self.decrypted_output.grid(row=4, column=0, columnspan=3, sticky="ew")
 
         decryption.columnconfigure(1, weight=1)
 
     # --------------------------------------------------
-    # KEY MANAGEMENT INTERFACE
-    # --------------------------------------------------
-
-    def add_key_row(self, parent, label, key_type, row):
-
-        tk.Label(
-            parent,
-            text=label,
-            fg="white",
-            bg="#1f2937"
-        ).grid(
-            row=row,
-            column=0,
-            sticky="w",
-            pady=5
-        )
-
-        status = tk.Label(
-            parent,
-            text="Not loaded",
-            fg="#facc15",
-            bg="#1f2937",
-            width=23,
-            anchor="w"
-        )
-        status.grid(
-            row=row,
-            column=1,
-            sticky="w",
-            padx=5
-        )
-
-        self.key_status[key_type] = status
-
-        tk.Button(
-            parent,
-            text="Choose file",
-            command=lambda: self.browse_key(key_type)
-        ).grid(
-            row=row,
-            column=2,
-            padx=4
-        )
-
-        tk.Button(
-            parent,
-            text="Enter manually",
-            command=lambda: self.manual_key_dialog(key_type)
-        ).grid(
-            row=row,
-            column=3,
-            padx=4
-        )
-
-    def refresh_key_status(self):
-
-        for key_type, status in self.key_status.items():
-
-            if self.manual_keys[key_type] is not None:
-                status.config(
-                    text="Manual key entered",
-                    fg="#86efac"
-                )
-
-            elif self.key_paths[key_type].is_file():
-                status.config(
-                    text="Key file selected",
-                    fg="#86efac"
-                )
-
-            else:
-                status.config(
-                    text="Not loaded",
-                    fg="#facc15"
-                )
-
-    def browse_key(self, key_type):
-
-        filetypes = (
-            [("AES key files", "*.bin"), ("All files", "*.*")]
-            if key_type == "aes"
-            else [("PEM key files", "*.pem"), ("All files", "*.*")]
-        )
-
-        path = filedialog.askopenfilename(
-            title="Select key file",
-            filetypes=filetypes
-        )
-
-        if path:
-            self.key_paths[key_type] = Path(path)
-            self.manual_keys[key_type] = None
-            self.refresh_key_status()
-
-    def manual_key_dialog(self, key_type):
-
-        titles = {
-            "aes": "Enter AES-256 Key",
-            "private": "Enter RSA Private Key",
-            "public": "Enter Recipient RSA Public Key"
-        }
-
-        instructions = {
-            "aes": (
-                "Enter your AES-256 key as 64 hexadecimal "
-                "characters (32 bytes)."
-            ),
-            "private": (
-                "Paste your RSA private key in PEM format."
-            ),
-            "public": (
-                "Paste the recipient's RSA public key in PEM format."
-            )
-        }
-
-        window = tk.Toplevel(self.root)
-        window.title(titles[key_type])
-        window.geometry("650x390")
-        window.configure(bg="#1f2937")
-        window.transient(self.root)
-        window.grab_set()
-
-        tk.Label(
-            window,
-            text=instructions[key_type],
-            fg="white",
-            bg="#1f2937",
-            wraplength=600,
-            justify="left"
-        ).pack(
-            anchor="w",
-            padx=12,
-            pady=12
-        )
-
-        text_box = tk.Text(
-            window,
-            height=12,
-            bg="#030712",
-            fg="#93c5fd",
-            insertbackground="white",
-            wrap="word"
-        )
-        text_box.pack(
-            fill="both",
-            expand=True,
-            padx=12,
-            pady=5
-        )
-
-        def save_key():
-
-            value = text_box.get(
-                "1.0",
-                "end"
-            ).strip()
-
-            try:
-
-                if not value:
-                    raise ValueError("No key was entered.")
-
-                if key_type == "aes":
-
-                    key = bytes.fromhex(value)
-
-                    if len(key) != 32:
-                        raise ValueError(
-                            "AES-256 requires exactly 32 bytes "
-                            "(64 hexadecimal characters)."
-                        )
-
-                    self.manual_keys["aes"] = key
-
-                elif key_type == "private":
-
-                    key_bytes = value.encode("utf-8")
-
-                    key = serialization.load_pem_private_key(
-                        key_bytes,
-                        password=None
-                    )
-
-                    if not isinstance(key, rsa.RSAPrivateKey):
-                        raise ValueError(
-                            "The supplied key is not an RSA private key."
-                        )
-
-                    self.manual_keys["private"] = key_bytes
-
-                elif key_type == "public":
-
-                    key_bytes = value.encode("utf-8")
-
-                    key = serialization.load_pem_public_key(
-                        key_bytes
-                    )
-
-                    if not isinstance(key, rsa.RSAPublicKey):
-                        raise ValueError(
-                            "The supplied key is not an RSA public key."
-                        )
-
-                    self.manual_keys["public"] = key_bytes
-
-                self.refresh_key_status()
-                window.destroy()
-
-                messagebox.showinfo(
-                    "Key loaded",
-                    "The key was loaded into application memory."
-                )
-
-            except Exception as error:
-
-                messagebox.showerror(
-                    "Invalid key",
-                    str(error),
-                    parent=window
-                )
-
-        buttons = tk.Frame(
-            window,
-            bg="#1f2937"
-        )
-        buttons.pack(
-            fill="x",
-            padx=12,
-            pady=12
-        )
-
-        tk.Button(
-            buttons,
-            text="LOAD KEY",
-            command=save_key,
-            bg="#15803d",
-            fg="white",
-            padx=15
-        ).pack(side="left")
-
-        tk.Button(
-            buttons,
-            text="CANCEL",
-            command=window.destroy,
-            padx=15
-        ).pack(side="right")
-
     # --------------------------------------------------
     # KEY LOADING
     # --------------------------------------------------
 
-    def get_aes_key(self):
+    def ensure_keys(self):
+        KEY_DIR.mkdir(parents=True, exist_ok=True)
+        if not AES_KEY_FILE.exists():
+            AES_KEY_FILE.write_bytes(SymmetricEncryption.generate_key())
+        manager = KeyManager(KEY_DIR)
+        if not manager.private_path.exists() or not manager.public_path.exists():
+            manager.generate_keys()
+        if not PEER_PUBLIC_KEY_FILE.exists():
+            PEER_PUBLIC_KEY_FILE.write_bytes(manager.public_path.read_bytes())
 
-        if self.manual_keys["aes"] is not None:
-            return self.manual_keys["aes"]
+    def get_aes_key(self):
 
         path = self.key_paths["aes"]
 
         if not path.is_file():
             raise FileNotFoundError(
-                "AES key not found. Select a key file or enter it manually."
+                "Automatic AES key is missing. Restart the application to create it."
             )
 
         return path.read_bytes()
 
     def get_private_key(self):
 
-        if self.manual_keys["private"] is not None:
-            key_data = self.manual_keys["private"]
-
-        else:
-            path = self.key_paths["private"]
-
-            if not path.is_file():
-                raise FileNotFoundError(
-                    "RSA private key not found. Select a key file "
-                    "or enter it manually."
-                )
-
-            key_data = path.read_bytes()
+        path = self.key_paths["private"]
+        if not path.is_file():
+            raise FileNotFoundError("Automatic RSA private key is missing.")
+        key_data = path.read_bytes()
 
         key = serialization.load_pem_private_key(
             key_data,
@@ -862,19 +520,10 @@ class SecureMessagingGUI:
 
     def get_public_key(self):
 
-        if self.manual_keys["public"] is not None:
-            key_data = self.manual_keys["public"]
-
-        else:
-            path = self.key_paths["public"]
-
-            if not path.is_file():
-                raise FileNotFoundError(
-                    "Recipient public key not found. Select a key file "
-                    "or enter it manually."
-                )
-
-            key_data = path.read_bytes()
+        path = self.key_paths["public"]
+        if not path.is_file():
+            raise FileNotFoundError("Recipient public key is missing.")
+        key_data = path.read_bytes()
 
         key = serialization.load_pem_public_key(key_data)
 
@@ -1059,31 +708,6 @@ class SecureMessagingGUI:
         )
 
     def show_record(self, record):
-
-        self.payload_view.delete(
-            "1.0",
-            "end"
-        )
-
-        details = {
-            "Sender": record["sender"],
-            "Sender IP": record.get(
-                "sender_ip",
-                "Local device"
-            ),
-            "Encryption": MODE_NAMES.get(
-                record["mode"],
-                record["mode"]
-            ),
-            "Status": record["status"],
-            "Payload": record["payload"]
-        }
-
-        self.payload_view.insert(
-            "end",
-            json.dumps(details, indent=4)
-        )
-
         self.decrypted_output.delete(
             "1.0",
             "end"
@@ -1095,12 +719,8 @@ class SecureMessagingGUI:
                 record["decrypted"]
             )
 
-        self.decryption_method.set(
-            MODE_NAMES.get(
-                record["mode"],
-                "AES-256-GCM"
-            )
-        )
+        mode_name = MODE_NAMES.get(record["mode"], "AES-256-GCM")
+        self.decryption_method.set(mode_name)
 
     # --------------------------------------------------
     # SEND MESSAGE
@@ -1186,7 +806,7 @@ class SecureMessagingGUI:
             "sender_ip": "Local device",
             "mode": mode,
             "payload": payload,
-            "decrypted": plaintext,
+            "decrypted": None,
             "status": "Sending"
         }
 
@@ -1324,15 +944,8 @@ class SecureMessagingGUI:
             record["decrypted"] = plaintext
             record["status"] = "Successfully decrypted"
 
-            self.decrypted_output.delete(
-                "1.0",
-                "end"
-            )
-
-            self.decrypted_output.insert(
-                "end",
-                plaintext
-            )
+            # Refresh both message details and recovered plaintext.
+            self.show_record(record)
 
             self.refresh_history()
 
